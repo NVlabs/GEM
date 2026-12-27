@@ -320,7 +320,7 @@ impl AIG {
                     root
                 );
                 self.pin2aigpin_iv[pinid] = self.pin2aigpin_iv[root];
-                if cellid == 0 {
+                if cellid == 0 && self.pin2aigpin_iv[pinid] > 1 {
                     self.primary_outputs.insert(self.pin2aigpin_iv[pinid]);
                 }
             }
