@@ -18,6 +18,16 @@ pub const BOOMERANG_NUM_STAGES: usize = 13;
 
 const BOOMERANG_MAX_WRITEOUTS: usize = 1 << (BOOMERANG_NUM_STAGES - 5);
 
+pub(crate) fn duplicate_writeout_words(
+    activation_counts: impl Iterator<Item = (usize, usize)>
+) -> usize {
+    // Constants have no computed writeout to reuse for the first activation.
+    let bits = activation_counts.map(|(pin, count)| {
+        if pin == 0 { count } else { count - 1 }
+    }).sum::<usize>();
+    (bits + 31) / 32
+}
+
 /// One Boomerang stage
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoomerangStage {
@@ -535,10 +545,10 @@ impl Partition {
                 },
             }
         }
-        let num_output_dups = comb_outputs_activations.iter()
-            .map(|(_, ckens)| ckens.len() - 1)
-            .sum::<usize>();
-        let num_reserved_writeouts = num_srams + (num_output_dups + 31) / 32;
+        let num_output_dups = duplicate_writeout_words(
+            comb_outputs_activations.iter().map(|(&pin, ckens)| (pin, ckens.len()))
+        );
+        let num_reserved_writeouts = num_srams + num_output_dups;
         if num_reserved_writeouts >= BOOMERANG_MAX_WRITEOUTS ||
             num_srams * 4 + num_output_dups > BOOMERANG_MAX_WRITEOUTS
         {

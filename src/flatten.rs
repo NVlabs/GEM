@@ -4,7 +4,7 @@
 
 use crate::aig::{AIG, EndpointGroup, DriverType};
 use crate::aigpdk::AIGPDK_SRAM_ADDR_WIDTH;
-use crate::pe::{Partition, BOOMERANG_NUM_STAGES};
+use crate::pe::{duplicate_writeout_words, Partition, BOOMERANG_NUM_STAGES};
 use crate::staging::StagedAIG;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -275,10 +275,9 @@ impl FlatteningPart {
                 },
             }
         }
-        self.num_duplicate_writeouts = ((
-            comb_outputs_activations.values()
-                .map(|v| v.len() - 1).sum::<usize>()
-                + 31) / 32) as u32;
+        self.num_duplicate_writeouts = duplicate_writeout_words(
+            comb_outputs_activations.iter().map(|(&pin, v)| (pin, v.len()))
+        ) as u32;
         self.comb_outputs_activations = comb_outputs_activations;
 
         self.num_writeouts = self.num_normal_writeouts + self.num_srams + self.num_duplicate_writeouts;
@@ -296,7 +295,9 @@ impl FlatteningPart {
         if pin_iv <= 1 {
             return (0, pin_iv as u8, 1)
         }
-        let pos = self.after_writeout_pin2pos.get(&(pin_iv >> 1)).unwrap();
+        let pos = self.after_writeout_pin2pos.get(&(pin_iv >> 1)).unwrap_or_else(|| {
+            panic!("no writeout position for pin_iv {pin_iv}. Check that the netlist matches the .gemparts file.")
+        });
         (*pos, (pin_iv & 1) as u8, 0)
     }
 
@@ -335,17 +336,9 @@ impl FlatteningPart {
             return pos
         }
         let (clken_iv_perm, clken_iv_inv, clken_iv_set0) = self.query_permute_with_pin_iv(clken_iv);
-        let origpos = match self.after_writeout_pin2pos.get(&(pin_iv >> 1)) {
-            Some(origpos) => *origpos,
-            None => {
-                panic!("position of pin_iv {} (clken_iv {}) not found.. buggy boomerang, check if netlist and gemparts mismatch.", pin_iv, clken_iv)
-            }
-        } as usize;
-        let r_pos = if activ_idx == 0 {
-            self.place_clken_datainv(
-                origpos, clken_iv_perm, clken_iv_inv, clken_iv_set0, (pin_iv & 1) as u8
-            );
-            origpos as u16
+        let (origpos, data_inv, data_set0) = self.query_permute_with_pin_iv(pin_iv);
+        let r_pos = if activ_idx == 0 && data_set0 == 0 {
+            origpos
         }
         else {
             self.cnt_placed_duplicate_permute += 1;
@@ -355,14 +348,12 @@ impl FlatteningPart {
                 panic!("sram duplicate bit larger than expected..")
                 // dup_perm_pos = 8191;
             }
-            self.place_sram_duplicate(
-                dup_perm_pos, (origpos as u16, 0, 0)
-            );
-            self.place_clken_datainv(
-                dup_pos, clken_iv_perm, clken_iv_inv, clken_iv_set0, (pin_iv & 1) as u8
-            );
+            self.place_sram_duplicate(dup_perm_pos, (origpos, 0, data_set0));
             dup_pos as u16
         };
+        self.place_clken_datainv(
+            r_pos as usize, clken_iv_perm, clken_iv_inv, clken_iv_set0, data_inv
+        );
         *self.comb_outputs_activations.get_mut(&(pin_iv >> 1)).unwrap()
             .get_mut(&(clken_iv << 1 | (pin_iv & 1))).unwrap() = Some(r_pos);
         r_pos
@@ -445,11 +436,6 @@ impl FlatteningPart {
                     staged_io_map.insert(idx, pos);
                 },
                 EndpointGroup::DFF(dff) => {
-                    if dff.d_iv == 0 {
-                        clilog::warn!(DFF_CONST_ERR, "dff d_iv has zero, not fully optimized netlist. ignoring the error..");
-                        input_map.insert(dff.q, 0);
-                        continue
-                    }
                     let pos = self.state_start * 32 + self.get_or_place_output_with_activation(
                         dff.d_iv, dff.en_iv
                     ) as u32;
